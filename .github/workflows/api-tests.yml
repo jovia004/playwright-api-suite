@@ -1,0 +1,78 @@
+name: API tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Daily at 06:00 UTC: catches drift in the public APIs even when no code changes.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      grep:
+        description: 'Optional --grep filter, e.g. @smoke'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  api-tests:
+    name: ${{ github.event_name == 'pull_request' && 'Smoke tests' || 'Full suite' }}
+    needs: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      # Optional secrets. Unset ones arrive as empty strings, which the suite
+      # treats as "missing", so dependent tests skip with a reason instead of failing.
+      GOREST_TOKEN: ${{ secrets.GOREST_TOKEN }}
+      BOOKER_USERNAME: ${{ secrets.BOOKER_USERNAME }}
+      BOOKER_PASSWORD: ${{ secrets.BOOKER_PASSWORD }}
+      # Pull requests run smoke only; push, schedule and manual runs run everything.
+      PW_GREP: ${{ github.event_name == 'pull_request' && '@smoke' || inputs.grep }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # API-only suite: no `playwright install`, so no browser download in CI.
+      - name: Run Playwright
+        run: npx playwright test ${PW_GREP:+--grep "$PW_GREP"}
+      - name: Publish test summary
+        if: ${{ !cancelled() }}
+        run: node scripts/junit-summary.mjs reports/junit/results.xml "${{ github.event_name == 'pull_request' && 'Smoke tests' || 'Full suite' }}"
+      - name: Upload HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: html-report
+          path: reports/html
+          retention-days: 14
+      - name: Upload JUnit results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: junit-results
+          path: reports/junit/results.xml
+          retention-days: 14
