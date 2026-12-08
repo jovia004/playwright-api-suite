@@ -10,14 +10,14 @@ import { GoRestUserSchema, type GoRestUser } from '../schemas/goRest';
 import { buildBooking, buildGoRestUser } from '../data/factories';
 
 type WorkerFixtures = {
-  booker: RestfulBookerClient;
   bookerToken: string;
-  jsonPlaceholder: JsonPlaceholderClient;
-  dummyJson: DummyJsonClient;
-  goRest: GoRestClient;
 };
 
 type TestFixtures = {
+  booker: RestfulBookerClient;
+  jsonPlaceholder: JsonPlaceholderClient;
+  dummyJson: DummyJsonClient;
+  goRest: GoRestClient;
   /** Creates bookings and deletes them after the test, pass or fail. */
   bookings: { create(overrides?: Partial<Booking>): Promise<{ id: number; booking: Booking }> };
   /** GoRest client with a bearer token. Skips the test when GOREST_TOKEN is missing. */
@@ -27,10 +27,12 @@ type TestFixtures = {
 };
 
 /**
- * Request contexts are worker-scoped: one connection pool per service per worker,
- * disposed when the worker exits. Clients are stateless wrappers around them.
+ * Every test gets its own request context, and so its own cookie jar.
+ * An APIRequestContext stores Set-Cookie responses like a browser does, so a
+ * context shared across a worker leaks auth between tests (DummyJSON's login
+ * sets an accessToken cookie, which made the "no token -> 401" test see 200).
  */
-async function workerContext(
+async function newContext(
   playwright: { request: { newContext(o: object): Promise<APIRequestContext> } },
   baseURL: string,
   extraHTTPHeaders: Record<string, string> = {},
@@ -43,21 +45,20 @@ async function workerContext(
 }
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
-  booker: [
-    async ({ playwright }, use) => {
-      const ctx = await workerContext(playwright, env.booker.baseURL);
-      await use(new RestfulBookerClient(ctx));
-      await ctx.dispose();
-    },
-    { scope: 'worker' },
-  ],
+  booker: async ({ playwright }, use) => {
+    const ctx = await newContext(playwright, env.booker.baseURL);
+    await use(new RestfulBookerClient(ctx));
+    await ctx.dispose();
+  },
 
   // One login per worker rather than per test: fewer calls against a shared free host.
   bookerToken: [
-    async ({ booker }, use) => {
-      const res = await booker.createToken(env.booker.username, env.booker.password);
+    async ({ playwright }, use) => {
+      const ctx = await newContext(playwright, env.booker.baseURL);
+      const res = await new RestfulBookerClient(ctx).createToken(env.booker.username, env.booker.password);
       await expectStatus(res, 200);
       const body: unknown = await res.json();
+      await ctx.dispose();
       const parsed = AuthTokenSchema.safeParse(body);
       if (!parsed.success) {
         // Restful-Booker answers bad credentials with 200 and {"reason":"Bad credentials"}.
@@ -68,32 +69,23 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     { scope: 'worker' },
   ],
 
-  jsonPlaceholder: [
-    async ({ playwright }, use) => {
-      const ctx = await workerContext(playwright, env.jsonPlaceholder.baseURL);
-      await use(new JsonPlaceholderClient(ctx));
-      await ctx.dispose();
-    },
-    { scope: 'worker' },
-  ],
+  jsonPlaceholder: async ({ playwright }, use) => {
+    const ctx = await newContext(playwright, env.jsonPlaceholder.baseURL);
+    await use(new JsonPlaceholderClient(ctx));
+    await ctx.dispose();
+  },
 
-  dummyJson: [
-    async ({ playwright }, use) => {
-      const ctx = await workerContext(playwright, env.dummyJson.baseURL);
-      await use(new DummyJsonClient(ctx));
-      await ctx.dispose();
-    },
-    { scope: 'worker' },
-  ],
+  dummyJson: async ({ playwright }, use) => {
+    const ctx = await newContext(playwright, env.dummyJson.baseURL);
+    await use(new DummyJsonClient(ctx));
+    await ctx.dispose();
+  },
 
-  goRest: [
-    async ({ playwright }, use) => {
-      const ctx = await workerContext(playwright, env.goRest.baseURL);
-      await use(new GoRestClient(ctx));
-      await ctx.dispose();
-    },
-    { scope: 'worker' },
-  ],
+  goRest: async ({ playwright }, use) => {
+    const ctx = await newContext(playwright, env.goRest.baseURL);
+    await use(new GoRestClient(ctx));
+    await ctx.dispose();
+  },
 
   bookings: async ({ booker, bookerToken }, use) => {
     const created: number[] = [];
@@ -113,7 +105,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   goRestAuthed: async ({ playwright }, use, testInfo) => {
     const reason = missingEnvReason('GOREST_TOKEN');
     testInfo.skip(!!reason, reason);
-    const ctx = await workerContext(playwright, env.goRest.baseURL, {
+    const ctx = await newContext(playwright, env.goRest.baseURL, {
       Authorization: `Bearer ${env.goRest.token}`,
     });
     await use(new GoRestClient(ctx));

@@ -61,7 +61,7 @@ jobs:
         run: npx playwright test ${PW_GREP:+--grep "$PW_GREP"}
       - name: Publish test summary
         if: ${{ !cancelled() }}
-        run: node scripts/junit-summary.mjs reports/junit/results.xml "${{ github.event_name == 'pull_request' && 'Smoke tests' || 'Full suite' }}"
+        run: node scripts/ci-summary.mjs reports/json/results.json "${{ github.event_name == 'pull_request' && 'Smoke tests' || 'Full suite' }}"
       - name: Upload HTML report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6

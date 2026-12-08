@@ -17,6 +17,8 @@ export default defineConfig({
         ['list'],
         ['github'],
         ['junit', { outputFile: 'reports/junit/results.xml' }],
+        // JSON feeds the job summary: unlike JUnit it distinguishes flaky from passed.
+        ['json', { outputFile: 'reports/json/results.json' }],
         ['html', { outputFolder: 'reports/html', open: 'never' }],
       ]
     : [['list'], ['html', { outputFolder: 'reports/html', open: 'never' }]],
